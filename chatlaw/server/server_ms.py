@@ -15,6 +15,7 @@ from mindnlp.transformers import (
     TextIteratorStreamer,
 )
 
+from chatlaw.answer_guard import allowed_citations_from_prompt, guard_answer
 from chatlaw.configuration import config
 from chatlaw.dataloader import download_resources, read_llm_local_marker
 from chatlaw.network.http_transport import (
@@ -195,6 +196,14 @@ def _prepare_model_inputs(model_inputs):
 
 def stream_generate(model_inputs):
     fixed = _prepare_model_inputs(model_inputs)
+    input_ids = fixed.get("input_ids")
+    allowed = (
+        allowed_citations_from_prompt(
+            tokenizer.decode(input_ids.asnumpy()[0].tolist(), skip_special_tokens=True)
+        )
+        if input_ids is not None
+        else set()
+    )
 
     streamer = TextIteratorStreamer(tokenizer, skip_prompt=True)
     stopping = StoppingCriteriaList([StopNow(stop_flag)])
@@ -204,7 +213,7 @@ def stream_generate(model_inputs):
             **fixed,
             streamer=streamer,
             max_new_tokens=4096,
-            temperature=0.7,
+            temperature=0.2,
             do_sample=True,
             stopping_criteria=stopping,
         )
@@ -213,7 +222,7 @@ def stream_generate(model_inputs):
             **fixed,
             streamer=streamer,
             max_new_tokens=512,
-            temperature=0.7,
+            temperature=0.2,
             do_sample=True,
             stopping_criteria=stopping,
         )
@@ -228,12 +237,16 @@ def stream_generate(model_inputs):
     thread.start()
 
     try:
+        parts = []
         for text in streamer:
             if stop_flag.is_set():
                 print("[Data] Generation stopped by client request.")
                 break
             if text.strip():
-                yield text
+                parts.append(text)
+        guarded = guard_answer("".join(parts), allowed)
+        for i in range(0, len(guarded), 64):
+            yield guarded[i:i + 64]
     finally:
         thread.join(timeout=1)
         stop_flag.clear()

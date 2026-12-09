@@ -22,3 +22,16 @@ python-3.11.9-embed-amd64/
 # develop/RAG 离线建库产物
 develop/RAG/output*/
 develop/RAG/resources/
+
+# 微调中间产物：只保留 models/chatlaw-lora-v2，其余不入库
+develop/finetune/lora_adapter_v1/
+develop/finetune/lora_adapter_v2/
+develop/finetune/lora_adapter_v3/
+develop/finetune/qwen3_4b_lora_finetuned*/
+develop/finetune/train_*.log
+develop/finetune/continue_train_v3.py
+develop/finetune/run_train.ps1
+develop/finetune/run_train.sh
+
+# 原始案例数据（授权/体积原因不入库）
+训练数据/

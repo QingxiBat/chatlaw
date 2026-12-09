@@ -12,6 +12,7 @@ from transformers import (
     TextIteratorStreamer,
 )
 
+from chatlaw.answer_guard import allowed_citations_from_prompt, guard_answer
 from chatlaw.configuration import config
 from chatlaw.dataloader import download_resources, read_llm_local_marker
 from chatlaw.network.http_transport import (
@@ -104,11 +105,28 @@ else:
     )
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.set_float32_matmul_precision("high")
-print("[Model] Qwen loaded successfully.")
-
 # resources/llm 可能是 OpenI 官方权重，也可能是本地 LoRA 合并出来的微调权重，
 # 两者日志必须能区分，否则排查"到底跑的是哪个模型"时只能靠猜。
 _marker = read_llm_local_marker()
+_adapter_loaded = False
+if not _marker:
+    adapter_dir = os.path.join(
+        os.path.dirname(os.path.dirname(resource_path)),
+        "models",
+        "chatlaw-lora-v2",
+    )
+    if os.path.isfile(os.path.join(adapter_dir, "adapter_config.json")):
+        try:
+            from peft import PeftModel  # pylint: disable=import-outside-toplevel
+
+            model = PeftModel.from_pretrained(model, adapter_dir)
+            model = model.merge_and_unload()
+            _adapter_loaded = True
+            print("[Model] 已加载并合并 ChatLaw LoRA adapter：models/chatlaw-lora-v2")
+        except Exception as exc:  # pragma: no cover - 依赖缺失/权重不匹配时降级
+            print(f"[Model] ChatLaw LoRA adapter 加载失败，使用基座：{exc}")
+
+print("[Model] Qwen loaded successfully.")
 if _marker:
     _lora = _marker.get("lora") or {}
     print(
@@ -116,6 +134,8 @@ if _marker:
         f"（合并时间 {_marker.get('created', '未知')}，r={_lora.get('r')}，"
         f"adapter={_marker.get('adapter_dir')}）"
     )
+elif _adapter_loaded:
+    print("[Model] 权重来源：OpenI 官方基座 + ChatLaw LoRA adapter（models/chatlaw-lora-v2）")
 else:
     print("[Model] 权重来源：OpenI 官方 enter/QwenModel")
 print(
@@ -200,6 +220,8 @@ class HeartbeatHandler(BaseHandler):
 def stream_generate(model_inputs):
     # 客户端（含 Android 端）可能发送 numpy 数组而非 torch 张量，统一在此转换。
     input_ids, attention_mask = to_device_tensors(model_inputs, model.device)
+    prompt_text = tokenizer.decode(input_ids[0].tolist(), skip_special_tokens=True)
+    allowed = allowed_citations_from_prompt(prompt_text)
 
     streamer = TextIteratorStreamer(
         tokenizer,
@@ -211,7 +233,7 @@ def stream_generate(model_inputs):
         attention_mask=attention_mask,
         streamer=streamer,
         max_new_tokens=4096,
-        temperature=0.7,
+        temperature=0.2,
         do_sample=True,
         stopping_criteria=StoppingCriteriaList([StopFlagCriteria(stop_flag)]),
     )
@@ -231,12 +253,16 @@ def stream_generate(model_inputs):
     thread.start()
 
     try:
+        parts = []
         for new_text in streamer:
             if stop_flag.is_set():
                 print("[Data] Generation stopped by client request.")
                 break
             if new_text.strip():
-                yield new_text
+                parts.append(new_text)
+        guarded = guard_answer("".join(parts), allowed)
+        for i in range(0, len(guarded), 64):
+            yield guarded[i:i + 64]
     finally:
         thread.join(timeout=1)
         stop_flag.clear()
