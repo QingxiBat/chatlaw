@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""使用 PyTorch + Transformers + PEFT(LoRA) 微调 Qwen/Qwen3-4B-Instruct-2507。
+"""使用 PyTorch + Transformers + PEFT(LoRA) 微调本地基座（默认 OpenI enter/QwenModel 法律 Instruct）。
 
 按用户要求：
 1) 直接使用 `python train_qwen3_finetune.py` 启动（不使用命令行参数）。

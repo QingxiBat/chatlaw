@@ -274,7 +274,7 @@ curl -s -X POST http://127.0.0.1:6005/heartbeat -H 'Content-Type: application/js
 
 ## 12. 可选：切换到 LoRA 微调后的模型
 
-默认部署跑的是 OpenI 上的**官方** Qwen3-4B-Instruct-2507（`config.json` 里 `model_type: qwen3`）。若要用本项目 LoRA 微调出来的模型，需要先合并再替换 `chatlaw/resources/llm`。
+默认部署跑的是 OpenI `enter/QwenModel`（论文的“微调模型”：Qwen3-4B-Instruct + 上一轮法律问答 LoRA，`config.json` 里 `model_type: qwen3`）。若要用本项目 LoRA 微调出来的模型，需要先合并再替换 `chatlaw/resources/llm`。
 
 ### 12.1 为什么不能直接把 adapter 目录丢过去
 
@@ -319,7 +319,7 @@ python develop/finetune/merge_lora.py --in-place --backup   # 替换前把原权
 [Model] model_type=qwen3 architectures=['Qwen3ForCausalLM'] dtype=torch.bfloat16
 ```
 
-看到「权重来源：OpenI 官方 enter/QwenModel」说明仍在跑官方模型。也可直接看 `chatlaw/resources/llm/.chatlaw_local_model` 是否存在。
+看到「权重来源：OpenI 官方 enter/QwenModel」说明仍在跑 OpenI `enter/QwenModel`（论文的“微调模型”= 训练前法律 Instruct，不是官方未微调的 Qwen3-4B-Instruct）。也可直接看 `chatlaw/resources/llm/.chatlaw_local_model` 是否存在。
 
 ### 12.4 回退到官方模型
 

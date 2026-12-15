@@ -3,7 +3,7 @@
   "alpha_pattern": {},
   "arrow_config": null,
   "auto_mapping": null,
-  "base_model_name_or_path": "Qwen/Qwen3-4B-Instruct-2507",
+  "base_model_name_or_path": "openi:enter/QwenModel (Qwen3-4B-Instruct + legal LoRA)",
   "bias": "none",
   "corda_config": null,
   "ensure_weight_tying": false,

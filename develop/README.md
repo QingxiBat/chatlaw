@@ -196,7 +196,16 @@ python develop/finetune/merge_lora.py --in-place --backup   # 替换前把原权
 [Model] 权重来源：本地自定义权重（合并时间 …，r=8，adapter=…/lora_adapter）
 ```
 
-看到「权重来源：OpenI 官方 enter/QwenModel」说明仍在跑官方模型。详见 [DEPLOY_SERVER_FEDORA.md](../DEPLOY_SERVER_FEDORA.md) §12。
+看到「权重来源：OpenI 官方 enter/QwenModel」说明仍在跑 OpenI `enter/QwenModel`（论文的“微调模型”= 训练前法律 Instruct），不是官方未微调的 Qwen3-4B-Instruct。详见 [DEPLOY_SERVER_FEDORA.md](../DEPLOY_SERVER_FEDORA.md) §12。
+
+### 2.6 评测
+
+- 项目 RAG 流程评测：`develop/dataset_pipeline/eval_with_rag.py --preset openi|v2|v2-lora --all`；
+  结果写到 `develop/resources/`（默认不入库）。
+- LawBench：先克隆 `https://github.com/open-compass/LawBench.git` 到 `develop/resources/LawBench`，再运行
+  `develop/dataset_pipeline/eval_lawbench.py --preset openi|v2 --limit-per-task 50 --max-prompt-chars 2000 --mode both`。
+- 评测不启用引用守卫/启用守卫两种结果都会保存；模型卡 `models/chatlaw-lora-v2/MODEL_CARD.md` 记录了最新结果与口径说明。
+- 可视化报告：`docs/eval_v2_vs_openi.html`（由 `develop/dataset_pipeline/make_eval_visual_report.py` 从本地评测 JSON 与论文数据生成）。
 
 ---
 
