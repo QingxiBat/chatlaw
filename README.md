@@ -34,6 +34,8 @@ ___
 
 **ChatLaw** 是一款跨平台的智能法律咨询系统，基于 **Qwen3-4B 大语言模型** 和 **C/S（Client/Server）架构** 设计。系统通过客户端与服务端协同工作，实现语音输入、法律知识检索与大模型推理等核心能力。
 
+本地部署的 v2 模型 = OpenI `enter/QwenModel`（论文的“微调模型”= 训练前法律 Instruct）+ 法律问答 LoRA v2；官方 Qwen3-4B-Instruct 是其更早基座。详见 [`models/chatlaw-lora-v2/MODEL_CARD.md`](models/chatlaw-lora-v2/MODEL_CARD.md)。
+
 - **客户端**：接收用户语音或文字输入，完成语音识别（ASR）、法律知识库检索（RAG）、prompt 构建与分词，把分词结果发给服务端；对服务端返回的结果做流式展示。客户端**不执行大模型推理**。
 - **服务端**：接收客户端发来的张量输入，调用大模型执行推理，并把生成结果以分帧流式方式回传。
 
@@ -65,15 +67,13 @@ ___
 
 ### 1.目录结构
 
-> 由 `git ls-files` 实际生成（`chatlaw-flutter-client` 为 submodule，内容不在此展开）。
+> 主要结构（由 `git ls-files` 整理；`chatlaw-flutter-client` 为 submodule，内容不在此展开；省略 `develop/dataset_pipeline/` 内部脚本明细）。
 
 ```text
 ChatLaw/
 ├── .gitee
 │   └── images
-│       ├── UI.png
-│       ├── flow shart.png
-│       └── show.gif
+│       └── flow shart.png
 ├── chatlaw
 │   ├── dataloader
 │   │   ├── __init__.py
@@ -87,6 +87,7 @@ ChatLaw/
 │   │   ├── server_ms.py
 │   │   └── server_pt.py
 │   ├── __init__.py
+│   ├── answer_guard.py
 │   ├── clear_files.py
 │   ├── config.yaml
 │   ├── configuration.py
@@ -102,13 +103,17 @@ ChatLaw/
 │   │   ├── law_pdf_to_json.py
 │   │   ├── utils.py
 │   │   └── verify_extraction.py
+│   ├── dataset_pipeline/        # 案例数据构建、清洗、切分与评测脚本
 │   ├── finetune
 │   │   ├── merge_lora.py
 │   │   ├── split_dataset.py
 │   │   └── train_qwen3_finetune.py
 │   └── README.md
-├── docs
-│   └── REPO_STRUCTURE.md
+├── models
+│   └── chatlaw-lora-v2
+│       ├── MODEL_CARD.md
+│       ├── adapter_config.json
+│       └── adapter_model.safetensors
 ├── scripts
 │   ├── orangepi
 │   │   ├── 310b
@@ -152,11 +157,12 @@ ChatLaw/
 | `chatlaw/dataloader/` | 从启智社区（OpenI）下载 tokenizer / 模型 / 向量库等资源 |
 | `chatlaw/configuration.py` + `config.yaml` | 合并默认配置与 `config.yaml`，全局单一配置源 |
 | `chatlaw/prompt.py` | **prompt 模板，训练与推理的公共契约**（`build_prompt`）。`develop/finetune/` 的训练与合并脚本直接 import 它生成训练数据；客户端有同一份文案的副本（`chatlaw-flutter-client/python/build.py`），**改一处必须同步另一处，并重新微调模型** |
+| `chatlaw/answer_guard.py` | 引用守卫：生成后只保留检索结果中的法条引用，无有效引用时补兜底话术 |
 | `chatlaw/clear_files.py` | `chatlaw clear` 的实现，删除 `chatlaw/resources` 下的资源缓存 |
 | `launcher.py` | CLI 入口（`chatlaw` 命令）。同时提供 `get_resources_path()` 等被服务端与离线脚本直接 import 的工具函数 |
-| `develop/` | **离线工具链**：知识库构建与 LoRA 微调，见 [develop/README.md](develop/README.md) |
+| `develop/` | **离线工具链**：数据流水线、知识库构建、LoRA 微调与评测，见 [develop/README.md](develop/README.md) |
+| `models/chatlaw-lora-v2/` | v2 LoRA adapter、配置与模型卡；`server_pt` 在 `resources/llm` 为 OpenI 基座时会自动加载并合并 |
 | `scripts/` | 组网脚本、昇腾环境脚本、客户端联调仿真服务端 |
-| `docs/` | 仓库结构与清理记录 |
 
 > `chatlaw/resources/`（模型 / tokenizer / 向量库）与 `llm/`、`tokenizer/`、`.openi_home/` 均在 `.gitignore` 中，不入库，由服务端首次启动时自动下载。
 
@@ -262,10 +268,6 @@ git submodule update --init --recursive
   python scripts/fake_chatlaw_server.py
   ```
 
-> 早期的 Gradio 桌面客户端（`chatlaw/client/client_pt.py` / `client_ms.py` / `launcher_gui.py`）已在 2026-09 结构清理中删除，客户端现由 `chatlaw-flutter-client` 统一提供。如需取回旧实现，见 [docs/REPO_STRUCTURE.md](docs/REPO_STRUCTURE.md) §4。
->
-> `chatlaw/client/` 整目录也已删除：三层流水线（`rag.py` / `build.py` / `tokenizer.py`）没有任何调用方，真正在跑的实现在 `chatlaw-flutter-client/python/`（`rag.py` / `build.py` / `tokenize.py` / `asr.py`），与之逐行等价；`utils/common_utils.py` 里只有 `build_prompt` 是活的，已搬到 [`chatlaw/prompt.py`](chatlaw/prompt.py)，其余死代码一并删除。
-
 ### 4.命令行工具
 
 安装后可用 `chatlaw` 命令（等价于 `python launcher.py`）：
@@ -306,11 +308,12 @@ _注意：卸载不会删除已下载的模型文件，请先执行清理命令�
 
 ## 离线工具链（develop）
 
-`develop/` 是**离线工具链**，与线上推理链路解耦，包含两块能力：
+`develop/` 是**离线工具链**，与线上推理链路解耦，包含以下能力：
 
 | 目录 | 能力 |
 |---|---|
 | `develop/RAG/` | 从自有法律 PDF 构建知识库（抽取 → 校验 → 建 FAISS 向量库），以及把嵌入模型导出为客户端可用的 ONNX（`export_embedding_onnx.py`） |
+| `develop/dataset_pipeline/` | 案例数据解析与清洗、v2 数据集构建与审计、RAG 流程与 LawBench 评测脚本 |
 | `develop/finetune/` | LoRA 微调（切分数据集 → 训练 → 合并导出为完整模型） |
 
 > ⚠️ **不可再生**：向量库虽然可以从启智社区（OpenI）的 `enter/vectorstore` 重新下载，但**「用自有 PDF 建库」与「LoRA 重训」这两项能力只存在于 `develop/`**。删掉这棵子树就无法复现当前的模型与知识库。逐脚本说明见 [develop/README.md](develop/README.md)。
@@ -324,8 +327,8 @@ _注意：卸载不会删除已下载的模型文件，请先执行清理命令�
 | 文档 | 内容 |
 |---|---|
 | [DEPLOY_SERVER_FEDORA.md](DEPLOY_SERVER_FEDORA.md) | **服务端部署指南**（Fedora + NVIDIA GPU，含全部踩坑与 FAQ） |
-| [docs/REPO_STRUCTURE.md](docs/REPO_STRUCTURE.md) | 仓库结构清单（运行时必需 / 移植参照 / 已删项）、已删项恢复方法、历史留档 |
-| [develop/README.md](develop/README.md) | 离线工具链逐脚本说明与已知坑 |
+| [develop/README.md](develop/README.md) | 离线工具链逐脚本说明、评测脚本与已知坑 |
+| [models/chatlaw-lora-v2/MODEL_CARD.md](models/chatlaw-lora-v2/MODEL_CARD.md) | v2 adapter 模型血缘、训练数据与评测结果 |
 | [scripts/orangepi/README.md](scripts/orangepi/README.md) | 昇腾 310p / 310b 环境安装 |
 | [`chatlaw-flutter-client`](chatlaw-flutter-client) | 客户端（Android 构建、内嵌 Python 流水线、协议实现） |
 
@@ -343,14 +346,3 @@ _注意：卸载不会删除已下载的模型文件，请先执行清理命令�
 ## 其他说明
 
 数据集和模型托管仓库（启智社区）：https://openi.pcl.ac.cn/enter
-
-### 历史存档
-
-以下两张图是**已删除的 Gradio 桌面客户端**的界面与使用演示，仅作历史留档：
-
-<p align="center">
-  <img src=".gitee/images/UI.png" alt="旧 Gradio 客户端界面（已废弃）" width="640">
-</p>
-<p align="center">
-  <img src=".gitee/images/show.gif" alt="旧 Gradio 客户端使用演示（已废弃）" width="640">
-</p>

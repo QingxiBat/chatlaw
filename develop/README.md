@@ -121,7 +121,11 @@ python develop/RAG/export_embedding_onnx.py
 
 ### 2.1 准备数据集
 
-`develop/resources/finetuning_dataset/dataset.json`（需自行创建该目录），格式为 JSON 数组：
+当前 v2 数据由 `develop/dataset_pipeline/`（案例解析/清洗/审计/负样本/切分）构建，精确切分在
+`develop/resources/finetuning_dataset_v2/`（train 360 / test 94，默认不入库）。训练脚本默认读取
+`develop/resources/finetuning_dataset/train.json`。
+
+最小数据集文件为 `develop/resources/finetuning_dataset/dataset.json`（需自行创建该目录），格式为 JSON 数组：
 
 ```json
 [
@@ -138,7 +142,11 @@ python develop/RAG/export_embedding_onnx.py
 - 必填 `question` / `answer`；`reference`（法条列表）可选。
 - **`reference` 建议写成结构化对象**（`law_name` / `article` / `content`），这样训练 prompt 里的法条块与线上 RAG 检索出来的渲染结果完全一致；写成纯字符串会被渲染成 `N. 原文`，与线上不一致。
 
-### 2.2 切分（19:1）
+### 2.2 切分
+
+- v2 正式数据使用 `develop/dataset_pipeline/` 的分组切分（按 19:1、按案件分组避免变体泄漏），输出到
+  `develop/resources/finetuning_dataset_v2/`。
+- 旧数据集仍可用 19:1 简单切分：
 
 ```bash
 python develop/finetune/split_dataset.py
@@ -158,8 +166,8 @@ python develop/finetune/train_qwen3_finetune.py
 - **自动下载**：脚本导入时即 `download_resources("tokenizer")` + `download_resources("llm")`，缺资源会先补齐
 - **写**：
   - `develop/finetune/qwen3_4b_lora_finetuned/`（Trainer 产物 + `dropped_samples.json`）
-  - `chatlaw/resources/llm/lora_adapter/`（LoRA adapter，供 `merge_lora.py` 使用）
-- **配置全在脚本头部**（无命令行参数）：`MAX_LENGTH=1024`、`NUM_TRAIN_EPOCHS=3`、`PER_DEVICE_TRAIN_BATCH_SIZE=1`、`GRADIENT_ACCUMULATION_STEPS=8`、`LEARNING_RATE=2e-4`、`USE_BF16`、`GRADIENT_CHECKPOINTING` 等。
+  - `chatlaw/resources/llm/lora_adapter/`（LoRA adapter，供 `merge_lora.py` 使用；发布版 v2 adapter 在 `models/chatlaw-lora-v2/`）
+- **配置全在脚本头部**（无命令行参数）：当前默认 `MAX_LENGTH=1024`、`NUM_TRAIN_EPOCHS=2`（90 steps）、`SAVE_STEPS=45`、`PER_DEVICE_TRAIN_BATCH_SIZE=1`、`GRADIENT_ACCUMULATION_STEPS=8`、`LEARNING_RATE=2e-4`、LoRA r=8 / alpha=32 / dropout=0.1、`USE_BF16`、`GRADIENT_CHECKPOINTING` 等。
 - **prompt 模板复用**：`train_qwen3_finetune.py` 直接 import `chatlaw/prompt.py` 的 `build_prompt`，训练与推理共用同一份系统设定与法条块结构 —— 这是**单一真相源**。
 - ⚠️ 注意日志里的 `[WARN]`：prompt 占满 `MAX_LENGTH` 的样本 `labels` 全为 `-100`（等于没参与训练）。出现较多时应精简参考法条或调大 `MAX_LENGTH` 后重跑。
 
@@ -174,13 +182,13 @@ python develop/finetune/merge_lora.py --in-place
 python develop/finetune/merge_lora.py --in-place --backup   # 替换前把原权重挪到 llm_base_backup/
 ```
 
-**为什么必须合并**：训练产物是 PEFT adapter（`adapter_config.json` + `adapter_model.safetensors`），而服务端只用 `AutoModelForCausalLM.from_pretrained(resources/llm)` 加载，**不认 adapter**。`merge_and_unload` 把 adapter 烧进权重后，产物就是普通 transformers 模型。
+**为什么通常要合并**：训练产物是 PEFT adapter（`adapter_config.json` + `adapter_model.safetensors`），而 `server_ms` 只加载完整权重、不认 adapter；`server_pt` 在 `resources/llm` 为 OpenI 基座且无本地标记时，会自动加载 `models/chatlaw-lora-v2/` 并 `merge_and_unload`，但离线分发、备份或昇腾路线仍需手动合并。`merge_and_unload` 把 adapter 烧进权重后，产物就是普通 transformers 模型。
 
 脚本做的事：
 
 - 校验 base 与 adapter 同族、`target_modules` 都能在基座里找到，不一致提前报错；
-- 按 `max_shard_size="4GB"` 分片，**复现官方 `model-0000x-of-00003` 命名**，避免被当成「资源不完整」；
-- 在产物目录写 `.chatlaw_local_model` 标记 —— `chatlaw/dataloader/downloads.py` 见到它就**不会**再用 OpenI 官方权重覆盖；
+- 按 `max_shard_size="4GB"` 分片，**复现 OpenI 基座的 `model-0000x-of-00003` 命名**，避免被当成「资源不完整」；
+- 在产物目录写 `.chatlaw_local_model` 标记 —— `chatlaw/dataloader/downloads.py` 见到它就**不会**再用 OpenI 基座权重覆盖；
 - 在 GPU 机器上用同一 prompt 分别跑基座与合并模型打印对比，供肉眼确认 adapter 生效（`--no-compare` 可跳过）。
 
 其它参数：`--base` / `--adapter` / `--out` / `--merge-dtype {bf16,fp32}`。
@@ -196,7 +204,7 @@ python develop/finetune/merge_lora.py --in-place --backup   # 替换前把原权
 [Model] 权重来源：本地自定义权重（合并时间 …，r=8，adapter=…/lora_adapter）
 ```
 
-看到「权重来源：OpenI 官方 enter/QwenModel」说明仍在跑 OpenI `enter/QwenModel`（论文的“微调模型”= 训练前法律 Instruct），不是官方未微调的 Qwen3-4B-Instruct。详见 [DEPLOY_SERVER_FEDORA.md](../DEPLOY_SERVER_FEDORA.md) §12。
+看到「权重来源：OpenI 官方 enter/QwenModel」说明仍在跑 OpenI `enter/QwenModel`（论文的“微调模型”= 训练前法律 Instruct），不是官方未微调的 Qwen3-4B-Instruct；`server_pt` 自动加载 v2 adapter 时会打印「权重来源：OpenI 官方基座 + ChatLaw LoRA adapter（models/chatlaw-lora-v2）」。详见 [DEPLOY_SERVER_FEDORA.md](../DEPLOY_SERVER_FEDORA.md) §12。
 
 ### 2.6 评测
 
@@ -204,7 +212,7 @@ python develop/finetune/merge_lora.py --in-place --backup   # 替换前把原权
   结果写到 `develop/resources/`（默认不入库）。
 - LawBench：先克隆 `https://github.com/open-compass/LawBench.git` 到 `develop/resources/LawBench`，再运行
   `develop/dataset_pipeline/eval_lawbench.py --preset openi|v2 --limit-per-task 50 --max-prompt-chars 2000 --mode both`。
-- 评测不启用引用守卫/启用守卫两种结果都会保存；模型卡 `models/chatlaw-lora-v2/MODEL_CARD.md` 记录了最新结果与口径说明。
+- 评测同时保存无守卫与启用引用守卫后的结果；模型卡 `models/chatlaw-lora-v2/MODEL_CARD.md` 记录了最新结果与口径说明。
 
 ---
 

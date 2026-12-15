@@ -235,8 +235,6 @@ curl -s -X POST http://127.0.0.1:6005/heartbeat -H 'Content-Type: application/js
 2. **直接发一帧请求**：复用项目里的 `chatlaw.network.http_transport.post_pickle`（与客户端同一份协议实现），把 tokenizer 输出的 `model_inputs` pickle 后 POST 到 `http://<SERVER_IP>:6006/infer`；响应是「8 字节大端长度 + pickle」的分帧流，以 `<END>` 结束。
 3. **只想调客户端、手头没有 GPU**：用 `scripts/fake_chatlaw_server.py`（仿真服务端，协议与 `http_transport.py` 完全一致），配合上面第 1 条的 `adb reverse`，即可验证「连接 → 心跳 → 流式输出 → 中断」整条链路。
 
-> 早期的 Gradio 桌面客户端（`chatlaw/client/client_pt.py`）已随本轮结构清理删除，客户端现由 `chatlaw-flutter-client` 提供；旧实现可从 tag `pre-cleanup-2026-09` 取回（见 `docs/REPO_STRUCTURE.md` §4）。
-
 ---
 
 ## 10. 常见问题（FAQ）
@@ -272,13 +270,21 @@ curl -s -X POST http://127.0.0.1:6005/heartbeat -H 'Content-Type: application/js
 
 ---
 
-## 12. 可选：切换到 LoRA 微调后的模型
+## 12. LoRA 微调模型（v2）与权重的加载/合并
 
-默认部署跑的是 OpenI `enter/QwenModel`（论文的“微调模型”：Qwen3-4B-Instruct + 上一轮法律问答 LoRA，`config.json` 里 `model_type: qwen3`）。若要用本项目 LoRA 微调出来的模型，需要先合并再替换 `chatlaw/resources/llm`。
+`chatlaw/resources/llm` 默认来自 OpenI `enter/QwenModel`（论文的“微调模型”：Qwen3-4B-Instruct + 上一轮法律问答 LoRA，`config.json` 里 `model_type: qwen3`）。
 
-### 12.1 为什么不能直接把 adapter 目录丢过去
+- **`server_pt.py`（PyTorch 路线）**：当 `resources/llm` 不存在 `.chatlaw_local_model` 标记、且仓库内 `models/chatlaw-lora-v2/adapter_config.json` 存在时，启动会自动加载该 adapter 并 `merge_and_unload`，因此默认部署实际运行的是 v2（日志见 §12.3）。
+- 若 `resources/llm` 是本地已合并权重（存在 `.chatlaw_local_model`），`server_pt` 直接加载合并权重，不会重复加载 adapter。
+- **`server_ms.py`（MindSpore 路线）**不会自动加载 PyTorch LoRA，需先按 §12.2 合并成完整权重（或在 PyTorch 机器上合并后搬运）再启动。
 
-`develop/finetune/train_qwen3_finetune.py` 保存的产物是 **PEFT adapter**（`adapter_config.json` + `adapter_model.safetensors`，默认在 `chatlaw/resources/llm/lora_adapter`），不是完整模型；而服务端只做 `AutoModelForCausalLM.from_pretrained(resources/llm)`，不认 adapter。中间必须做一次 `merge_and_unload`，这就是 `develop/finetune/merge_lora.py` 的作用。
+### 12.1 什么时候仍需要手动合并
+
+`develop/finetune/train_qwen3_finetune.py` 保存的产物是 **PEFT adapter**（`adapter_config.json` + `adapter_model.safetensors`，默认在 `chatlaw/resources/llm/lora_adapter`），不是完整模型。以下情况仍需要执行一次 `merge_and_unload`（脚本 `develop/finetune/merge_lora.py`）：
+
+- 部署 `server_ms`（昇腾 / MindSpore 路线）；
+- 使用自定义 adapter 目录、离线分发合并权重，或运行环境没有 `peft`；
+- 想把合并权重固化到 `resources/llm` 并备份，避免每次启动临时加载 adapter。
 
 ### 12.2 合并导出
 
@@ -286,14 +292,15 @@ curl -s -X POST http://127.0.0.1:6005/heartbeat -H 'Content-Type: application/js
 
 ```bash
 cd ~/ChatLaw
-python develop/finetune/merge_lora.py
+# 默认 adapter 为 chatlaw/resources/llm/lora_adapter；发布版 v2 可显式指定：
+python develop/finetune/merge_lora.py --adapter models/chatlaw-lora-v2
 # 产物：develop/finetune/qwen3_4b_merged（约 8GB，bf16，3 个分片）
 ```
 
 脚本会做这些事：
 - 校验 base 与 adapter（同族、`target_modules` 都能在基座里找到），不一致会提前报错；
 - 合并后按 `max_shard_size="4GB"` 保存，**复现官方 `model-0000x-of-00003` 的命名**，避免被当成"资源不完整"；
-- 在产物目录写 `.chatlaw_local_model` 标记文件 —— `downloads.py` 见到它就**不会**再用 OpenI 官方权重覆盖；
+- 在产物目录写 `.chatlaw_local_model` 标记文件 —— `downloads.py` 见到它就**不会**再用 OpenI 基座权重覆盖；
 - 在 GPU 机器上还会用同一 prompt 分别跑基座与合并模型，打印两段输出供肉眼确认 adapter 生效。
 
 确认无误后替换（或在服务端直接执行）：
@@ -303,41 +310,48 @@ python develop/finetune/merge_lora.py
 rsync -av --progress develop/finetune/qwen3_4b_merged/ 服务器:~/ChatLaw/chatlaw/resources/llm/
 # 注意要带上 .chatlaw_local_model（rsync/cp -a 会带上；用通配符 * 会漏掉隐藏文件）
 
-# 方式二：直接在本机服务端仓库里原地替换
-python develop/finetune/merge_lora.py --in-place            # 替换 resources/llm
-python develop/finetune/merge_lora.py --in-place --backup   # 替换前把原权重挪到 llm_base_backup/
+# 方式二：直接在本机服务端仓库里原地替换（发布版 v2 adapter）
+python develop/finetune/merge_lora.py --adapter models/chatlaw-lora-v2 --in-place
+python develop/finetune/merge_lora.py --adapter models/chatlaw-lora-v2 --in-place --backup   # 替换前把原权重挪到 llm_base_backup/
 ```
 
 > `.gitignore` 忽略了 `llm/` 与 `resources/`，权重不会进 git，必须单独搬运（约 8GB）。
 
 ### 12.3 验证确实加载了微调模型
 
-启动服务端时日志会明确区分权重来源（`server_pt.py` / `server_ms.py` 都会打印）：
+启动服务端时日志会明确区分权重来源：
 
-```
-[Model] 权重来源：本地自定义权重（合并时间 2026-09-10 15:02:11，r=8，adapter=/home/x/ChatLaw/chatlaw/resources/llm/lora_adapter）
+```text
+# server_pt 自动加载并合并仓库内 v2 adapter 时：
+[Model] 已加载并合并 ChatLaw LoRA adapter：models/chatlaw-lora-v2
+[Model] 权重来源：OpenI 官方基座 + ChatLaw LoRA adapter（models/chatlaw-lora-v2）
+
+# 或者 resources/llm 已经是本地合并权重时（server_pt / server_ms 都会打印）：
+[Model] 权重来源：本地自定义权重（合并时间 2026-12-09 14:37:25，r=8，adapter=.../lora_adapter）
 [Model] model_type=qwen3 architectures=['Qwen3ForCausalLM'] dtype=torch.bfloat16
 ```
 
-看到「权重来源：OpenI 官方 enter/QwenModel」说明仍在跑 OpenI `enter/QwenModel`（论文的“微调模型”= 训练前法律 Instruct，不是官方未微调的 Qwen3-4B-Instruct）。也可直接看 `chatlaw/resources/llm/.chatlaw_local_model` 是否存在。
+看到「权重来源：OpenI 官方 enter/QwenModel」说明没有本地合并标记、也没有自动加载到 adapter，实际运行的是 OpenI `enter/QwenModel`（论文的“微调模型”= 训练前法律 Instruct，不是官方未微调的 Qwen3-4B-Instruct）。可检查 `chatlaw/resources/llm/.chatlaw_local_model` 与 `models/chatlaw-lora-v2/` 是否存在。
 
-### 12.4 回退到官方模型
+### 12.4 回退到 OpenI 法律 Instruct 基座
 
 ```bash
-rm -f chatlaw/resources/llm/.chatlaw_local_model          # 先去掉标记
+rm -f chatlaw/resources/llm/.chatlaw_local_model          # 先去掉本地合并标记
 rm -f chatlaw/resources/llm/model*.safetensors chatlaw/resources/llm/model.safetensors.index.json
-# 重启服务端 → 检测到 llm 资源不全且无标记，自动从 OpenI 重新下载官方权重
+# 重启服务端 → 检测到 llm 资源不全且无标记，自动从 OpenI 重新下载基座权重
 ```
+
+> 注意：`server_pt` 在无本地标记且存在 `models/chatlaw-lora-v2/` 时会自动加载 v2 adapter。若希望完全停留在 OpenI 基座，需同时临时移走该 adapter 目录（或改用不自动加载 adapter 的 `server_ms`）。
 
 ### 12.5 注意点
 
 - **prompt 模板只有一份真相源**：模板在 `chatlaw/prompt.py` 的 `build_prompt`（Flutter 端 `chatlaw-flutter-client/python/build.py` 是同一份文案，改动需同步），训练脚本 `train_qwen3_finetune.py` 直接 import 并**复用**它，所以训练与推理的系统设定、约束文案、【法律条文】结构天然一致。**前提是拿这个新脚本重新训练过**：改动模板后必须重新微调，旧 adapter 学的是旧模板。
 - **法条块渲染**：训练样本的 `reference` 元素如果是结构化对象（`law_name`/`article`/`content`），渲染结果与线上检索出来的完全一致；如果是纯字符串，则渲染成 `N. 原文`。想让两者严格一致，就把 `dataset.json` 的 `reference` 写成结构化对象，或采样一份原文确认格式。
 - **tokenizer 没有变**：微调不改 tokenizer，客户端与协议无需改动；但如果你在微调里替换过 tokenizer 或改了 `chat_template`，必须同步更新客户端与打进 APK 的 `resources/tokenizer`。
-- 服务端生成参数仍是硬编码的 `max_new_tokens=4096 / temperature=0.7`，不随模型变化。
-- `develop/RAG/law_pdf_to_json.py` 也读 `chatlaw/resources/llm`，原地替换后这个离线抽取脚本会跟着用微调模型；若希望它继续用官方基座，给它单独指一个模型目录。
-- 不要把 `lora_adapter/` 目录删掉：重新合并、以及标记文件里记录的 adapter 校验和都要用到它。
-- `chatlaw/clear_files.py`（`chatlaw clear` / `chatlaw clear_files`）会整目录删掉 `llm`，检测到自定义权重标记时会打印警告——删掉后要重新合并。
+- 服务端生成参数：`temperature=0.2`，`max_new_tokens=4096`（`server_ms` 非橙派模式为 512）；生成完整回答后经 `chatlaw/answer_guard.py` 只保留检索结果内的引用/补兜底，再按 64 字符分块返回。
+- `develop/RAG/law_pdf_to_json.py` 也读 `chatlaw/resources/llm`，原地替换后这个离线抽取脚本会跟着用微调模型；若希望它继续用 OpenI 基座，给它单独指一个模型目录。
+- 不要随意删 `chatlaw/resources/llm/lora_adapter/` 与 `models/chatlaw-lora-v2/`：合并、本地标记校验和服务端自动加载都会用到对应 adapter。
+- `chatlaw/clear_files.py`（`chatlaw clear` / `chatlaw clear_files`）会整目录删掉 `llm`，检测到自定义权重标记时会打印警告——删掉后要重新合并或重新下载基座。
 
 ### 12.6 如何重新训练（模板、数据或基座变化时）
 
@@ -346,7 +360,9 @@ rm -f chatlaw/resources/llm/model*.safetensors chatlaw/resources/llm/model.safet
 ```bash
 cd ~/ChatLaw && source .venv/bin/activate      # 需要 peft / datasets / transformers / torch
 
-# 1) 准备数据集：develop/resources/finetuning_dataset/dataset.json
+# 1) 准备数据集：当前 v2 数据由 develop/dataset_pipeline/ 生成，
+#    精确切分在 develop/resources/finetuning_dataset_v2/（train 360 / test 94）；
+#    训练脚本默认读取 develop/resources/finetuning_dataset/train.json。
 #    格式为 JSON 数组，每条至少含 question / answer，可选 reference（法条列表）：
 #    [
 #      {"question": "…",
@@ -355,20 +371,23 @@ cd ~/ChatLaw && source .venv/bin/activate      # 需要 peft / datasets / transf
 #    ]
 #    reference 写成结构化对象时，训练 prompt 里的法条块与线上检索结果完全一致。
 
-# 2) 切分训练/测试集（19:1，输出同目录 train.json / test.json）
+# 2) 切分训练/测试集：v2 使用 develop/dataset_pipeline/ 的分组切分；
+#    旧数据仍可用 19:1 简单切分（输出同目录 train.json / test.json）
 python develop/finetune/split_dataset.py
 
-# 3) LoRA 微调（配置常量在脚本头部：MAX_LENGTH / EPOCHS / LR / LoRA r 等）
+# 3) LoRA 微调（配置常量在脚本头部：当前默认 MAX_LENGTH=1024、2 epochs / 90 steps、
+#    LoRA r=8 / alpha=32 / dropout=0.1、SAVE_STEPS=45、LR=2e-4 等）
 #    输出：develop/finetune/qwen3_4b_lora_finetuned + chatlaw/resources/llm/lora_adapter
 python develop/finetune/train_qwen3_finetune.py
 #    注意日志里的 [WARN]：prompt 占满 MAX_LENGTH 的样本 labels 全为 -100，等于没参与训练，
 #    出现较多时应精简参考法条或调大 MAX_LENGTH 后重跑。
 
-# 4) 合并导出（GPU 机器上会顺带打印基座 vs 合并模型的同题对比，确认 adapter 生效）
-python develop/finetune/merge_lora.py                # 先导出到独立目录
-python develop/finetune/merge_lora.py --in-place     # 确认后替换 resources/llm
+# 4) 发布与合并：如需自动加载，把 adapter 放到 models/chatlaw-lora-v2/；
+#    否则手动合并（GPU 机器上会顺带打印基座 vs 合并模型的同题对比，确认 adapter 生效）
+python develop/finetune/merge_lora.py --adapter models/chatlaw-lora-v2                # 先导出到独立目录
+python develop/finetune/merge_lora.py --adapter models/chatlaw-lora-v2 --in-place     # 确认后替换 resources/llm
 
-# 5) 重启服务端，确认启动日志出现「权重来源：本地自定义权重」
+# 5) 重启服务端，确认启动日志出现「权重来源：本地自定义权重」或「OpenI 官方基座 + ChatLaw LoRA adapter」
 ```
 
 **训练前务必先确认模板是最终版**：`train_qwen3_finetune.py` 用的就是客户端 `build_prompt`，任何模板改动都要在训练之前落地，训练之后再改模板会让 adapter 与线上输入分布错配（只能重训）。
