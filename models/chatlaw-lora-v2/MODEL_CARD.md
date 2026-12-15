@@ -81,7 +81,6 @@ v2 = 训练前法律 Instruct + LoRA v2（已合并至 chatlaw/resources/llm）
 - 绝对分不能与论文表直接横向比较：本轮为 50 条/任务子集、过滤超长样本，且 prompt 拼接/解码设置与论文未公开细节可能不同。官方 Qwen3-4B-Instruct 不在本地，未跑三方对比。
 - 论文验证集（表 4-1）原始法律问答数据不在仓库中，未复现 F1 / ROUGE-L / citation accuracy。
 - 评测脚本：`develop/dataset_pipeline/eval_lawbench.py`；原始预测/结果在 `develop/resources/eval_20261215/lawbench/`（默认不入库）。
-- 可视化对比报告（含论文官方 Qwen3-4B-Instruct 数据）：[`docs/eval_v2_vs_openi.html`](../../docs/eval_v2_vs_openi.html)。
 
 ## 部署方式
 

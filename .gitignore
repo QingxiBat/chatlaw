@@ -35,3 +35,6 @@ develop/finetune/run_train.sh
 
 # 原始案例数据（授权/体积原因不入库）
 训练数据/
+
+# 本地可视化评测报告（仅保存在本地，不入库）
+docs/eval_v2_vs_openi.html
